@@ -1,106 +1,86 @@
 # pagopar-rails
 
-Integración de [Pagopar](https://www.pagopar.com) para Ruby on Rails: crear pedidos, redirigir al checkout,
-recibir la notificación de pago, consultar, reversar y pagos recurrentes con tarjetas catastradas.
+Cobrá con **Pagopar** desde Ruby on Rails: crear pedidos, llevar al cliente al checkout, recibir la notificación, consultar, reversar y cobrar con tarjetas guardadas.
 
-- Cliente en Ruby puro (`Net::HTTP`), usable fuera de Rails.
-- Rails engine opcional que recibe las notificaciones, valida el token y te avisa.
-- Probado con Ruby 3.2 a 3.4 y Rails 7.1 a 8.1.
+- Cliente en Ruby puro (`Net::HTTP`). Se puede usar fuera de Rails.
+- Engine opcional que recibe las notificaciones, valida el token y llama a tu código.
+- Generador de instalación.
+- Tests con Ruby 3.2 a 3.4 y Rails 7.1 a 8.1.
+
+> Proyecto independiente y de código abierto. No es un producto oficial de Pagopar ni tiene su respaldo. Pagopar es una marca de su titular.
+
+## Un proyecto AI-first
+
+La documentación está escrita para que la siga una persona o un agente de código:
+
+- [AGENTS.md](AGENTS.md) tiene las reglas de integración y lo que tiene que decidir una persona.
+- [docs/](docs/) es la única fuente. De ahí salen la web, `llms.txt` y `llms-full.txt`, y viaja dentro de la gema.
+- Los ejemplos se revisan en CI: sintaxis, métodos del cliente y enlaces.
+- Lo que no se verificó está marcado como tal.
+
+Si trabajás con un agente, empezá por [este pedido para copiar](docs/agentes.md).
 
 ## Instalación
 
 ```ruby
-# Gemfile
 gem "pagopar-rails", github: "macsimacsi/pagopar-rails"
 ```
 
 ```sh
+bundle install
 bin/rails generate pagopar:install
 ```
 
-```yaml
-# bin/rails credentials:edit
-pagopar:
-  public_key: "..."
-  private_key: "..."
-```
-
-Pagopar no tiene un host de pruebas aparte. El modo desarrollo/producción se cambia en el panel
-del comercio ("Integrar con mi sitio web"), donde también se cargan la **URL de respuesta**
-(`https://tu-dominio.com.py/pagopar/notifications`) y la **URL de redirección** al terminar el pago.
-
-## Flujo de pago
-
-1. **Crear el pedido** y redirigir:
-
-   ```ruby
-   response = Pagopar.client.create_order(
-     id_pedido_comercio: order.id,          # único, también entre desarrollo y producción
-     monto_total: order.total,              # guaraníes
-     fecha_maxima_pago: 2.days.from_now,
-     descripcion_resumen: "Pedido #{order.id}",
-     comprador: {
-       nombre: user.name, email: user.email, documento: user.ci, telefono: user.phone,
-       # opcionales: ruc, razon_social, ciudad, direccion, tipo_documento ("CI" por defecto)
-     },
-     items: order.items.map do |item|
-       { id_producto: item.id, nombre: item.name, cantidad: item.quantity, precio_total: item.total }
-       # opcionales: descripcion, url_imagen, categoria ("909"), ciudad ("1"), vendedor_*
-     end
-   )
-   order.update!(pagopar_hash: response.hash_pedido)
-   redirect_to Pagopar.checkout_url(response.hash_pedido), allow_other_host: true
-   ```
-
-   `Pagopar.checkout_url(hash, forma_pago: 9)` preselecciona una forma de pago (solo para comercios
-   habilitados). `Pagopar.client.payment_methods` lista las disponibles.
-
-2. **Recibir la notificación.** El engine valida `token == sha1(private_key + hash_pedido)`, publica
-   el evento y responde 200 con el mismo `resultado`, como pide Pagopar:
-
-   ```ruby
-   # config/initializers/pagopar.rb
-   config.on_notification = ->(notification) do
-     order = Order.find_by!(pagopar_hash: notification.hash_pedido)
-     order.paid!(notification.numero_comprobante_interno) if notification.paid?
-   end
-   ```
-
-   O con `ActiveSupport::Notifications.subscribe("notification.pagopar")`. Pagopar puede reenviar la
-   misma notificación (y reintenta cada 10 minutos si no recibe 200), así que el callback tiene que
-   ser idempotente.
-
-3. **Página de resultado.** Pagopar redirige al comprador con el hash. Consultá el estado:
-
-   ```ruby
-   pedido = Pagopar.client.order(params[:hash]).resultado.first
-   pedido["pagado"] # true / false
-   ```
-
-## Otras operaciones
+## Cómo se ve
 
 ```ruby
-Pagopar.client.reverse_order(order.pagopar_hash)
-
-# Pagos recurrentes / catastro de tarjetas
-recurrent = Pagopar.recurrent
-recurrent.add_customer(identificador: user.id, nombre_apellido: user.name, email: user.email, celular: user.phone)
-recurrent.add_card(identificador: user.id, url: cards_url, proveedor: "Bancard")
-recurrent.cards(identificador: user.id)
-recurrent.pay(identificador: user.id, tarjeta: alias_tarjeta, hash_pedido: hash)  # pedido creado con create_order
-recurrent.delete_card(identificador: user.id, tarjeta: alias_tarjeta)
+# Al apretar "Pagar"
+response = Pagopar.client.create_order(
+  id_pedido_comercio: payment.id,
+  monto_total: payment.amount,
+  fecha_maxima_pago: 2.days.from_now.in_time_zone("America/Asuncion"),
+  comprador: { nombre: "Ana", email: "ana@example.com", documento: "1234567", telefono: "0981000000" },
+  items: [{ id_producto: 1, nombre: "Remera", cantidad: 1, precio_total: payment.amount }]
+)
+payment.update!(pagopar_hash: response.hash_pedido)
+redirect_to Pagopar.checkout_url(response.hash_pedido), allow_other_host: true
 ```
 
-Errores: `Pagopar::ApiError` cuando Pagopar responde `"respuesta": false` (el mensaje es el `resultado`,
-por ejemplo `"Token no coincide"`), `Pagopar::ConnectionError` para timeouts o fallas de red y
-`Pagopar::ConfigurationError` si falta una clave.
+```ruby
+# config/initializers/pagopar.rb
+Pagopar.configure do |config|
+  config.on_notification = ->(notification) do
+    payment = Payment.find_by(pagopar_hash: notification.hash_pedido)
+    PaymentSyncJob.perform_later(payment) if payment # el job consulta y decide
+  end
+end
+```
 
-## Detalles a tener en cuenta
+El recorrido completo, con modelo, rutas, vistas y JavaScript, está en [Primer pago](docs/inicio-rapido.md).
 
-- El token de `iniciar-transaccion` usa el monto como lo imprime PHP (`strval(floatval(...))`):
-  `150000.0` se firma como `"150000"`. La gema lo normaliza sola.
-- La documentación de Pagopar usa `resultado` en la notificación, pero un ejemplo usa `result`.
-  La gema acepta los dos.
+## Documentación
+
+| Página | Contenido |
+|---|---|
+| [Primer pago](docs/inicio-rapido.md) | De cero a un pago de prueba, archivo por archivo |
+| [Notificaciones y consulta](docs/notificaciones.md) | Qué valida la gema cuando avisa Pagopar y por qué conviene consultar antes de entregar |
+| [Tarjetas guardadas](docs/tarjetas.md) | Catastro, cobro recurrente y preautorización con las tarjetas de tus clientes |
+| [Tips de implementación](docs/tips.md) | Errores que conviene resolver antes de cobrar |
+| [Pruebas](docs/pruebas.md) | Tests listos para copiar |
+| [Pasar a producción](docs/produccion.md) | Lista de control |
+| [Errores frecuentes](docs/errores.md) | Del síntoma a la causa |
+| [Referencia](docs/referencia.md) | Métodos, parámetros y configuración |
+
+## Estado
+
+- **Sin probar contra Pagopar.** Los tests usan respuestas simuladas; falta el recorrido con un comercio real.
+- **Sin publicar en RubyGems.** Se instala desde GitHub.
+
+## Sumate
+
+Lo que más ayuda hoy es probar la gema en un entorno de pruebas real y [contar qué pasó](https://github.com/macsimacsi/pagopar-rails/issues/new/choose). No hace falta escribir código. En [CONTRIBUTING.md](CONTRIBUTING.md) está la lista de lo que falta y cómo agregarte acá:
+
+<a href="https://github.com/macsimacsi"><img src="https://github.com/macsimacsi.png?size=96" width="48" height="48" alt="macsimacsi"></a>
 
 ## Desarrollo
 
@@ -108,4 +88,5 @@ por ejemplo `"Token no coincide"`), `Pagopar::ConnectionError` para timeouts o f
 bundle install
 bundle exec rake test
 bundle exec rubocop
+bundle exec ruby site/build.rb # genera la web en _site/
 ```
