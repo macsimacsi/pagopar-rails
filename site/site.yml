@@ -1,0 +1,135 @@
+# Datos de la web. El contenido de la documentación está en docs/.
+name: pagopar-rails
+module: Pagopar
+clients: { "client": "Pagopar::Client", "recurrent": "Pagopar::RecurrentClient" }
+url: https://macsimacsi.github.io/pagopar-rails
+repo: https://github.com/macsimacsi/pagopar-rails
+raw: https://raw.githubusercontent.com/macsimacsi/pagopar-rails/main
+summary: "Gema de Ruby on Rails, no oficial, para cobrar con Pagopar en Paraguay: pedidos, checkout, notificaciones, consulta, reversa y tarjetas guardadas."
+headline: "Cobrá con Pagopar desde tu app Rails"
+lead: "Una gema para crear el pedido, llevar al cliente al checkout y enterarte cuando paga, con tarjeta o con cualquier otro medio que ofrezca Pagopar. En español y con las trampas ya anotadas."
+fine: "Ruby 3.1 o superior, Rails 7.1 o superior. Licencia MIT."
+disclaimer: "Proyecto independiente y de código abierto. No es un producto oficial de Pagopar ni tiene su respaldo. Pagopar es una marca de su titular."
+
+colors: { field: "#05606e", field-deep: "#033c46", accent: "#ff8f6b", link: "#05606e", link-night: "#7fd6e2" }
+lace: { spokes: 40, petals: 10 }
+
+siblings:
+  - { name: bancard-rails, url: "https://macsimacsi.github.io/bancard-rails/" }
+  - { name: dinelco-rails, url: "https://macsimacsi.github.io/dinelco-rails/" }
+
+nav:
+  - title: Empezar
+    pages: [inicio-rapido, notificaciones, tarjetas]
+  - title: Hacerlo bien
+    pages: [tips, pruebas, produccion, errores]
+  - title: Consultar
+    pages: [referencia, agentes]
+
+flow:
+  title: "Así viaja un pago"
+  steps:
+    - who: "Tu servidor"
+      title: "Crea el pedido"
+      text: "Mandás comprador, ítems y monto. Pagopar devuelve un hash."
+    - who: "Pagopar"
+      title: "Cobra al cliente"
+      text: "El cliente elige cómo pagar. Puede hacerlo en el momento o días después."
+    - who: "Pagopar"
+      title: "Te avisa"
+      text: "El engine valida el token y contesta como pide Pagopar."
+    - who: "Tu app"
+      title: "Consulta y cierra"
+      text: "Un job pregunta el estado, compara el monto y marca el pago."
+
+code:
+  - caption: "Crear el pedido y redirigir"
+    language: ruby
+    source: |
+      response = Pagopar.client.create_order(
+        id_pedido_comercio: payment.id,
+        monto_total: payment.amount,
+        fecha_maxima_pago: payment.expires_at,
+        comprador: comprador,
+        items: items
+      )
+      redirect_to Pagopar.checkout_url(response.hash_pedido),
+                  allow_other_host: true
+  - caption: "Recibir el aviso"
+    language: ruby
+    source: |
+      Pagopar.configure do |config|
+        config.on_notification = ->(notification) do
+          payment = Payment.find_by(
+            pagopar_hash: notification.hash_pedido
+          )
+          PaymentSyncJob.perform_later(payment) if payment
+        end
+      end
+
+tips:
+  - title: "El token no firma el pago"
+    text: "Cubre el hash del pedido, pero no el monto ni si está pagado. Consultá antes de entregar."
+  - title: "La fecha va en hora de Paraguay"
+    text: "Rails trabaja en UTC. Sin convertirla, el vencimiento queda corrido varias horas."
+  - title: "El botón que no hace nada"
+    text: "Turbo no puede seguir la redirección a otro sitio. Apagalo en el formulario de pago."
+  - title: "Las claves cambian"
+    text: "Al pasar a producción, Pagopar te da claves nuevas. Con las viejas, todo da \"Token no coincide\"."
+  - title: "Pendiente no es fallido"
+    text: "Un cliente puede volver sin pagar y hacerlo al día siguiente en efectivo."
+  - title: "Confirmá el catastro"
+    text: "Después de cargar una tarjeta hay que llamar a confirm_card, incluso si falló."
+
+status:
+  - label: "Pruebas"
+    text: "Tests automáticos con respuestas simuladas, en Ruby 3.2 a 3.4 y Rails 7.1 a 8.1. Todavía no se probó contra los servidores de Pagopar."
+  - label: "Pedidos"
+    text: "Crear, consultar, reversar y listar formas de pago."
+  - label: "Tarjetas"
+    text: "Catastro, cobro y preautorización. El formulario de catastro se arma a mano."
+  - label: "Instalación"
+    text: "Desde GitHub. Todavía no está en RubyGems."
+
+help:
+  - "Completar los tres pasos del panel de Pagopar y contar el resultado."
+  - "Compartir una notificación real, sin datos personales, para usarla en los tests."
+  - "Sumar un helper para el formulario de catastro de tarjetas."
+
+# Usuarios de GitHub. Agregate en tu pull request, acá y en el README.
+contributors:
+  - macsimacsi
+
+# Tiene que ser igual al pedido de docs/agentes.md (lo comprueba test/docs_test.rb).
+prompt: |
+  Integrá Pagopar en esta app Rails con la gema pagopar-rails.
+
+  1. Agregá la gema al Gemfile desde github: "macsimacsi/pagopar-rails" y corré bundle install.
+  2. Leé AGENTS.md y docs/inicio-rapido.md, docs/notificaciones.md y docs/tips.md
+     dentro de la carpeta que devuelve `bundle show pagopar-rails`.
+  3. Mostrame un plan corto antes de tocar código: qué modelo representa el pedido,
+     dónde va el botón de pago y qué migraciones hacen falta.
+  4. Implementalo con tests, siguiendo docs/pruebas.md.
+  5. No escribas claves en el código ni llames a los servidores de Pagopar.
+     Al final decime qué tengo que cargar yo en las credenciales y en el panel de Pagopar.
+
+llms_notes: |
+  Reglas para quien integra la gema:
+
+  - Marcá un pedido como pagado solo con la respuesta de `Pagopar.client.order`. El token de la notificación firma el hash, **no** `pagado` ni `monto`.
+  - Usá un `id_pedido_comercio` único **por intento de pago**. Tampoco se puede repetir entre desarrollo y producción.
+  - Compará `monto` con el monto que guardaste al crear el pago.
+  - En `on_notification` encolá un job y terminá. Pagopar reintenta cada 10 minutos si no recibe `200`, así que el job tiene que ser idempotente.
+  - Mandá `fecha_maxima_pago` en hora de Paraguay: `in_time_zone("America/Asuncion")`.
+  - Los `precio_total` de los ítems tienen que sumar `monto_total`.
+  - Redirigí con `allow_other_host: true` y apagá Turbo en el formulario de pago.
+  - Un pedido puede pagarse días después. No lo canceles porque el cliente volvió sin pagar.
+  - Después de catastrar una tarjeta llamá siempre a `confirm_card`. El `alias_token` vence a los 15 minutos: no lo guardes.
+
+  Sin verificar o sin implementar:
+
+  - La gema se probó con respuestas simuladas, no contra los servidores de Pagopar.
+  - La gema no incluye un helper para el formulario de catastro de tarjetas.
+  - La documentación de Pagopar usa `resultado` en la notificación y un ejemplo usa `result`; la gema acepta los dos.
+
+  Proyecto independiente y de código abierto. No es un producto oficial de Pagopar ni tiene su respaldo. Pagopar es una marca de su titular.
